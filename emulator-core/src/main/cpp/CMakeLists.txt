@@ -70,8 +70,11 @@ configure_file(
   "${CMAKE_SYSROOT}/usr/lib/aarch64-linux-android/libc++_shared.so"
   "${XENDROID_CXX_SHARED}" COPYONLY)
 add_library(xendroid_cxx_shared SHARED IMPORTED)
+# xenia caches CMAKE_MAP_IMPORTED_CONFIG_DEBUG as "Release;NOCONFIG", so from the
+# second configure on a Debug build looks for one of those locations only.
 set_target_properties(xendroid_cxx_shared PROPERTIES
-  IMPORTED_LOCATION "${XENDROID_CXX_SHARED}")
+  IMPORTED_LOCATION "${XENDROID_CXX_SHARED}"
+  IMPORTED_LOCATION_NOCONFIG "${XENDROID_CXX_SHARED}")
 add_library(vk_hwstub SHARED vk_hwstub.c)
 set_target_properties(vk_hwstub PROPERTIES NO_SONAME TRUE SKIP_BUILD_RPATH TRUE)
 target_link_options(vk_hwstub PRIVATE
