@@ -387,7 +387,7 @@ export function extractSettings(root) {
       englishTitle: s.englishTitle,
       group: m.group, level: m.level, order: m.order, live: m.live, isNew: m.isNew, newOptions: m.newOptions,
       dependsOn: m.dependsOn,
-      warning: m.warning ? { id: m.warning, ...str({ NEEDS_BARYCENTRICS: 'xd_set_warn_barycentrics', NO_EFFECT_ON_TURNIP: 'xd_set_warn_turnip', NEEDS_MAX_CLOCKS: 'xd_set_warn_max_clocks' }[m.warning]) } : null,
+      warning: m.warning ? { id: m.warning, ...str({ NEEDS_BARYCENTRICS: 'xd_set_warn_barycentrics', NO_EFFECT_ON_TURNIP: 'xd_set_warn_turnip', NEEDS_MAX_CLOCKS: 'xd_set_warn_max_clocks', CAN_HANG_GPU: 'xd_set_warn_can_hang_gpu' }[m.warning]) } : null,
       apply: s.name === actionName ? 'action' : 'next',
       liveSetter: liveSetters[s.key] || null,
       customDriver: s.name === driverGate,
