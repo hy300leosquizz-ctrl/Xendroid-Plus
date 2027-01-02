@@ -5,6 +5,7 @@ package xendroid.compose.settings
 object SettingDescriptions {
     val byName: Map<String, String> = mapOf(
         "zerofg_mode" to "Mobile-native frame generation, optimized end to end for performance and image quality: dense motion with the camera, a HUD hold and wipe handling. Frame-rate limit recommended: set the game's limit to its own rate (30 or 60) for the most even pacing. Vulkan 1.3 required. Hot-swappable from the Frame generation menu",
+        "zerofg_gpu_priority" to "Experimental: ZeroFG's work goes ahead of the game's on the GPU, which can help in heavy games. Auto keeps it off only on Adreno 8xx with Turnip. Applies at the next launch.",
         "zerofg_multiplier" to "Frames shown per game frame: x2 (one generated), x3 or x4, capped by what the display refresh holds (x4 from 30 fps is x2 on a 60 Hz screen). Even motion needs N x the game's rate to match the display (30 fps on 120 Hz: x4; 40 fps: x3).",
         // Redesign: the core's own cvars the app now shows; texts follow the core's descriptions.
         "internal_display_resolution_x" to "Width reported to the game when the display mode is Custom. The core accepts 1 to 1920",

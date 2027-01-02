@@ -18,6 +18,7 @@ class SettingTextsCoverageTest {
     @Test fun word_options_are_translated_and_names_stay() {
         val words = mapOf(
             "Vulkan|zerofg_mode" to listOf("off", "reallyzero"),
+            "Vulkan|zerofg_gpu_priority" to listOf("0", "1", "2"),
             "HID|jit_frame_start" to listOf("0", "1", "2"),
             "Content|license_mask" to listOf("0", "1", "-1"),
             "Network|systemlink_mode" to listOf("auto", "p2p", "relay"),

@@ -34,10 +34,11 @@ class SettingsSchemaTest {
     // Minus the D24S8 aliasing fallback and Live|xhttp, which no longer do anything: 225.
     // Plus the battery saver CPU|spin_park_mode: 226.
     // Plus GPU|vulkan_pipeline_binary and Vulkan|vulkan_mali_direct_icd: 228.
-    @Test fun total_entry_count_is_228() {
-        assertEquals(228, all.size)
+    // Plus Vulkan|zerofg_gpu_priority: 229.
+    @Test fun total_entry_count_is_229() {
+        assertEquals(229, all.size)
         assertEquals(
-            228,
+            229,
             all.count { it is Setting.Bool } + all.count { it is Setting.IntRange } +
                 all.count { it is Setting.ListChoice } + all.count { it is Setting.Action } + all.count { it is Setting.Text },
         )
@@ -46,7 +47,7 @@ class SettingsSchemaTest {
     @Test fun counts_by_type_match_verified_inventory() {
         assertEquals(156, all.count { it is Setting.Bool })        // 156 - D24S8 fallback - xhttp
         assertEquals(20, all.count { it is Setting.IntRange })     // 19 + Network|systemlink_port_offset
-        assertEquals(39, all.count { it is Setting.ListChoice })   // 36 + Network|systemlink_mode + Live|network_mode + CPU|spin_park_mode
+        assertEquals(40, all.count { it is Setting.ListChoice })   // 36 + Network|systemlink_mode + Live|network_mode + CPU|spin_park_mode + Vulkan|zerofg_gpu_priority
         assertEquals(2, all.count { it is Setting.Action })
         assertEquals(11, all.count { it is Setting.Text })          // 7 + systemlink_signaling_url, systemlink_stun_server, api_address, api_list
     }

@@ -35,6 +35,12 @@
 #include "third_party/libadrenotools/include/adrenotools/driver.h"
 #endif
 
+DEFINE_int32(
+    zerofg_gpu_priority, 2,
+    "Experimental: whether ZeroFG's own device asks for a higher GPU priority "
+    "than the game's. 0 = never, 1 = always, 2 = everywhere except on Adreno 8xx "
+    "with Turnip, where it can hang the GPU. Startup-only.",
+    "Vulkan");
 DEFINE_string(
     vulkan_mali_driver_override, "",
     "Diagnostics: override the parsed Arm Mali proprietary driver version "
@@ -1694,16 +1700,18 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   // On Adreno 8xx (deviceID 0x44xxxxxx) with Mesa Turnip, elevating Device B's
   // KGSL/queue priority forces hardware preemption across active A8xx IBs and
   // triggers GMU GPU hangs (Fault id:2 / VK_ERROR_DEVICE_LOST). Keep Device B on
-  // the default priority there.
+  // the default priority there, unless the player asks for it.
   const bool turnip_a8xx_preempt_guard =
-      presenter_device && properties.vendorID == 0x5143 &&
+      presenter_device && cvars::zerofg_gpu_priority != 1 &&
+      properties.vendorID == 0x5143 &&
       (properties.deviceID & 0xFF000000u) == 0x44000000u &&
       ext_1_2_KHR_driver_properties &&
       properties_1_2_KHR_driver_properties.driverID ==
           VK_DRIVER_ID_MESA_TURNIP;
+  const bool raise_priority = presenter_device && !turnip_a8xx_preempt_guard &&
+                              cvars::zerofg_gpu_priority != 0;
   const bool request_global_priority =
-      presenter_device && !turnip_a8xx_preempt_guard &&
-      (global_priority_khr || global_priority_ext);
+      raise_priority && (global_priority_khr || global_priority_ext);
   VkDeviceQueueGlobalPriorityCreateInfoKHR global_priority_info = {
       VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR};
   global_priority_info.globalPriority = VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR;
@@ -2540,9 +2548,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   // 4 is the second of the four levels: above the game, below the top level.
   constexpr uint32_t kZeroFGKgslContextPriority = 4;
   const uint32_t kgsl_priority_requested =
-      (presenter_device && !turnip_a8xx_preempt_guard)
-          ? kZeroFGKgslContextPriority
-          : 0;
+      raise_priority ? kZeroFGKgslContextPriority : 0;
   const uint32_t contexts_raised_before =
       presenter_device ? adrenotools_context_priority_raised() : 0;
   if (kgsl_priority_requested) {
@@ -2552,9 +2558,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VkResult device_create_result = ifn.vkCreateDevice(
       physical_device, &device_create_info, nullptr, &device->device_);
   const char* global_priority_state =
-      turnip_a8xx_preempt_guard
-          ? "skipped_turnip_a8xx"
-          : (request_global_priority ? "high" : "unsupported");
+      turnip_a8xx_preempt_guard ? "skipped_turnip_a8xx"
+      : !raise_priority         ? "off"
+      : request_global_priority ? "high"
+                                : "unsupported";
   if (request_global_priority &&
       (device_create_result == VK_ERROR_NOT_PERMITTED_KHR ||
        device_create_result == VK_ERROR_INITIALIZATION_FAILED)) {

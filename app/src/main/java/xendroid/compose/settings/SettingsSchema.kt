@@ -19,6 +19,8 @@ object SettingsSchema {
                 "off" to "Off", "reallyzero" to "On"),
             l("Vulkan", "zerofg_multiplier", "Frame generation multiplier", "2",
                 "2" to "x2", "3" to "x3", "4" to "x4"),
+            l("Vulkan", "zerofg_gpu_priority", "ZeroFG: GPU priority (experimental)", "2",
+                "2" to "Auto", "1" to "On", "0" to "Off"),
         )),
 
         SettingsCategory("Vulkan", listOf(

@@ -387,6 +387,7 @@ private fun dependencyText(s: Setting, editing: SettingsEditing): String? {
 private fun warningText(w: Warning): String = stringResource(when (w) {
     Warning.NEEDS_BARYCENTRICS -> R.string.xd_set_warn_barycentrics
     Warning.NEEDS_MAX_CLOCKS -> R.string.xd_set_warn_max_clocks
+    Warning.CAN_HANG_GPU -> R.string.xd_set_warn_can_hang_gpu
 })
 
 /**

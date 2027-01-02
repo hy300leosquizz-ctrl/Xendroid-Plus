@@ -43,6 +43,7 @@
     <string name="xd_set_depends">Só vale com “%1$s” em %2$s.</string>
     <string name="xd_set_warn_barycentrics">Precisa de baricêntricas no driver (VK_KHR_fragment_shader_barycentric).</string>
     <string name="xd_set_warn_max_clocks">Só vale com “Forçar clocks máximos da GPU” ligado.</string>
+    <string name="xd_set_warn_can_hang_gpu">Pode travar a GPU em alguns celulares. Desligue se o jogo congelar ou fechar.</string>
     <string name="xd_set_on">Ligado</string>
     <string name="xd_set_off">Desligado</string>
     <string name="xd_set_mixed">Misto</string>
@@ -330,6 +331,8 @@
     <string name="st_d_vulkan_zerofg_mode">Cria quadros entre os do jogo. Use limite de 30 ou 60 FPS. Exige Vulkan 1.3.</string>
     <string name="st_t_vulkan_zerofg_multiplier">Multiplicador de quadros</string>
     <string name="st_d_vulkan_zerofg_multiplier">Quadros mostrados por quadro do jogo. A taxa da tela limita o resultado.</string>
+    <string name="st_t_vulkan_zerofg_gpu_priority">ZeroFG: prioridade na GPU (experimental)</string>
+    <string name="st_d_vulkan_zerofg_gpu_priority">O trabalho do ZeroFG passa na frente do jogo na GPU, o que pode ajudar em jogos pesados. O Automático só desliga em Adreno 8xx com Turnip. Vale a partir da próxima abertura.</string>
     <string name="st_t_storage_auto_disc_swap">Troca automática de disco</string>
     <string name="st_d_storage_auto_disc_swap">Procura o próximo disco na pasta do jogo. Se nenhum servir, você escolhe.</string>
     <string name="st_t_storage_content_loose_dirs">Pastas de conteúdo solto (TU/DLC)</string>

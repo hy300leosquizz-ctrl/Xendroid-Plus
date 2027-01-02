@@ -43,6 +43,7 @@
     <string name="xd_set_depends">Only applies with “%1$s” at %2$s.</string>
     <string name="xd_set_warn_barycentrics">Needs barycentrics in the driver (VK_KHR_fragment_shader_barycentric).</string>
     <string name="xd_set_warn_max_clocks">Only with Force maximum GPU clocks on.</string>
+    <string name="xd_set_warn_can_hang_gpu">Can hang the GPU on some phones. Turn it off if the game freezes or closes.</string>
     <string name="xd_set_on">On</string>
     <string name="xd_set_off">Off</string>
     <string name="xd_set_mixed">Mixed</string>
@@ -330,6 +331,8 @@
     <string name="st_d_vulkan_zerofg_mode">Draws frames between the game\'s frames. Set a 30 or 60 FPS limit. Needs Vulkan 1.3.</string>
     <string name="st_t_vulkan_zerofg_multiplier">Frame generation multiplier</string>
     <string name="st_d_vulkan_zerofg_multiplier">Frames shown per game frame. The screen\'s refresh rate caps the result.</string>
+    <string name="st_t_vulkan_zerofg_gpu_priority">ZeroFG: GPU priority (experimental)</string>
+    <string name="st_d_vulkan_zerofg_gpu_priority">ZeroFG\'s work goes ahead of the game\'s on the GPU, which can help in heavy games. Auto keeps it off only on Adreno 8xx with Turnip. Applies at the next launch.</string>
     <string name="st_t_storage_auto_disc_swap">Automatic disc swap</string>
     <string name="st_d_storage_auto_disc_swap">Looks for the next disc in the game\'s folder. If none fits, you choose it.</string>
     <string name="st_t_storage_content_loose_dirs">Loose content folders (TU/DLC)</string>

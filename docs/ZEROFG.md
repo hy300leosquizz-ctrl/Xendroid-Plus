@@ -50,6 +50,9 @@ ZeroFG brings its own presenter instead of generating inside Xenia's:
   (VK_KHR/EXT_global_priority). With a custom driver loaded through
   adrenotools, a small hook (`kgsl_priority_hook.c`) also raises its KGSL
   context priority, so its short work never queues behind a busy game.
+  The advanced setting **ZeroFG: GPU priority** (`zerofg_gpu_priority`, read at
+  launch) is Auto by default: on everywhere except on Adreno 8xx with Turnip,
+  where it can hang the GPU. On asks for it there too; Off never asks.
 - **Guest vblank.** The Plus `VblankPacer` stays. While ZeroFG is live, a pull
   may advance one vblank event and repays it with the next; it cannot advance a
   second one before that. With ZeroFG off, the native grid is unchanged.
