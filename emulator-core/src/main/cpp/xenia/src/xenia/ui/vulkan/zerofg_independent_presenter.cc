@@ -3142,7 +3142,7 @@ struct ZeroFGIndependentPresenter::Impl {
         // quantizer's lead (35-75 ms, Arkham 2026-10-07), so it stays off.
         /*apocalypse_guard=*/false, cvars::zerofg_free_output,
         cvars::zerofg_vsync_quantizer, cvars::zerofg_tight_reach_on,
-        cvars::zerofg_pushed_phase_retire,
+        cvars::zerofg_pushed_phase_retire, cvars::zerofg_vsync_measured,
         [egress_bridge]() { SignalPresenterWake(egress_bridge); });
     const bool egress_started = egress->Start();
     if (egress_started) {
@@ -8719,11 +8719,13 @@ struct ZeroFGIndependentPresenter::Impl {
   // back, and the reanchors' lead stayed (the wells). Asked at B's acceptance, before the pair's S exist: should the pair
   // (A, B) span N - 1 ticks (N - 2 S, phases k / (N - 1); at x2 a real-only pair, B at A + ld*O)? Yes while the smallest
   // lead of the last kMfgLeadSamples committed Reals, less one tick for each shortened pair not yet committed, keeps the
-  // phase cushion, a tick and max(half a tick, 8 ms) for the Source's jitter; every other pair at most. Every N-reading site
+  // phase cushion, a tick and kMfgShortMarginNs for the Source's jitter; every other pair at most. Every N-reading site
   // takes the S's own N or A's, so B and every later output land one tick earlier. Reals are never dropped; an S that is not
   // made is never owed (the Always-S contract covers the S a pair has).
   // tools/pacing_sim (zerofg-depth testbed), Gears-like Source, 10 min: x4 120 / x3 90 / x2 60 wells in 109-117 of 117
   // windows -> 0 (p50 77-87 ms, p99 93-112 ms), with the head anchor.
+  // The margin was max(half a tick, 8 ms): Gears at x4 stood 10-14 ms past the cushion for minutes, always under it (2026-12-30).
+  // 2 ms in the simulator: up to 6 ms less on steady Sources (Gears x4 0.3-2.5), erratic ones unchanged, 0.1-0.3 % more late Reals.
   bool MfgShortPairWanted() {
     if (!cvars::zerofg_mfg_tick_retire || !MfgOneRefreshPerOutput() || !operating_latency_ns ||
         mfg_lead_sample_count < kMfgLeadSamples) {
@@ -8740,7 +8742,7 @@ struct ZeroFGIndependentPresenter::Impl {
     const int64_t quantum_ns = int64_t(stable_output_quantum_ns);
     lead_ns -= int64_t(mfg_short_pending_count) * quantum_ns;
     const int64_t cushion_ns = std::max<int64_t>(quantum_ns / kPhaseRecoveryLagQuantumDivisor, kPhaseRecoveryLagMinimumNs);
-    const int64_t needed_ns = cushion_ns + quantum_ns + std::max<int64_t>(quantum_ns / 2, 8000000);
+    const int64_t needed_ns = cushion_ns + quantum_ns + kMfgShortMarginNs;
     return lead_ns >= needed_ns;
   }
 
@@ -11295,6 +11297,31 @@ struct ZeroFGIndependentPresenter::Impl {
         lead_due = lead_ns > 2 * cushion_ns;
       }
     }
+    // The Source jumped (a pause, a long stall): the last kPhaseRecoveryJump-
+    // Issues commits all over two pairs behind and not catching up. The window
+    // above took 92 Reals to see 2.2 s (Gears 2026-12-30), and every S was
+    // asked in the past meanwhile.
+    if (!lag_due && phase_recovery_sample_count >= kPhaseRecoveryJumpIssues) {
+      const int64_t jump_limit_ns = -2 * int64_t(lattice_period_ns);
+      int64_t newest_ns = 0;
+      int64_t oldest_ns = 0;
+      bool jumped = true;
+      for (uint32_t k = 0; k < kPhaseRecoveryJumpIssues && jumped; ++k) {
+        const uint32_t slot =
+            (phase_recovery_sample_next + kPhaseRecoveryWindow - 1 - k) %
+            kPhaseRecoveryWindow;
+        oldest_ns = phase_recovery_sample_excess_ns[slot];
+        if (!k) {
+          newest_ns = oldest_ns;
+        }
+        jumped = phase_recovery_sample_epoch[slot] == semantic_epoch_origin_ns &&
+                 oldest_ns < jump_limit_ns;
+      }
+      if (jumped && newest_ns - oldest_ns < quantum_ns) {
+        lag_due = true;
+        lag_median_ns = newest_ns;
+      }
+    }
 
     const bool frequency_due =
         phase_recovery_frequency_streak >= kPhaseRecoveryFrequencyIssues;
@@ -12146,32 +12173,43 @@ struct ZeroFGIndependentPresenter::Impl {
                                  LogicalOutputState state,
                                  uint64_t post_submit_soft_deadline_ns = 0,
                                  uint64_t final_ready_soft_deadline_ns = 0) {
+    uint32_t free_index = UINT32_MAX;
+    uint32_t logical_total = 0;
+    uint32_t logical_synthetic = 0;
     for (uint32_t i = 0; i < kLogicalOutputCapacity; ++i) {
-      LogicalOutput& output = logical_outputs[i];
-      if (output.state != LogicalOutputState::kFree) {
+      const LogicalOutput& current = logical_outputs[i];
+      if (current.state == LogicalOutputState::kFree) {
+        if (free_index == UINT32_MAX) {
+          free_index = i;
+        }
         continue;
       }
-      output = {};
-      output.state = state;
-      output.token = next_logical_token++;
-      output.sequence_id = next_logical_sequence++;
-      output.post_submit_soft_deadline_ns = post_submit_soft_deadline_ns;
-      output.final_ready_soft_deadline_ns = final_ready_soft_deadline_ns;
-      output.dispatch_lead_ns = dispatch_lead_ns;
-      output.source_period_epoch = period_epoch;
-      output.latency_epoch = latency_epoch;
-      output.operating_latency_ns = operating_latency_ns;
-      output.candidate = candidate;
-      logical_output_high_water =
-          std::max(logical_output_high_water, CountLogicalOutputs());
-      if (candidate.kind == CandidateKind::kSynthetic) {
-        logical_synthetic_high_water = std::max(
-            logical_synthetic_high_water,
-            CountLogicalOutputs(CandidateKind::kSynthetic));
-      }
-      return i;
+      ++logical_total;
+      logical_synthetic += current.candidate.kind == CandidateKind::kSynthetic;
     }
-    return UINT32_MAX;
+    if (free_index == UINT32_MAX) {
+      return UINT32_MAX;
+    }
+
+    LogicalOutput& output = logical_outputs[free_index];
+    output = {};
+    output.state = state;
+    output.token = next_logical_token++;
+    output.sequence_id = next_logical_sequence++;
+    output.post_submit_soft_deadline_ns = post_submit_soft_deadline_ns;
+    output.final_ready_soft_deadline_ns = final_ready_soft_deadline_ns;
+    output.dispatch_lead_ns = dispatch_lead_ns;
+    output.source_period_epoch = period_epoch;
+    output.latency_epoch = latency_epoch;
+    output.operating_latency_ns = operating_latency_ns;
+    output.candidate = candidate;
+    logical_output_high_water =
+        std::max(logical_output_high_water, logical_total + 1);
+    if (candidate.kind == CandidateKind::kSynthetic) {
+      logical_synthetic_high_water = std::max(
+          logical_synthetic_high_water, logical_synthetic + 1);
+    }
+    return free_index;
   }
 
   void ConfigureLogicalStaging(LogicalOutput& logical,
@@ -12320,32 +12358,39 @@ struct ZeroFGIndependentPresenter::Impl {
     return CountFreeCandidateSlots() < kCandidateReserveTarget;
   }
 
-  bool FinalOutputHasLiveLogicalOwner(uint32_t final_output_index) const {
+  std::array<bool, kFinalOutputPoolSize>
+  LiveLogicalFinalOutputOwners() const {
+    std::array<bool, kFinalOutputPoolSize> owners = {};
     for (const LogicalOutput& logical : logical_outputs) {
-      if (logical.state == LogicalOutputState::kFinalReady &&
-          logical.final_output_index == final_output_index) {
-        return true;
+      if (logical.state != LogicalOutputState::kFinalReady) {
+        continue;
+      }
+      const uint32_t index = logical.final_output_index;
+      if (index < kFinalOutputPoolSize) {
+        owners[index] = true;
       }
     }
-    return false;
+    return owners;
   }
 
   uint32_t CountOrphanReadyFinalOutputs() const {
+    const auto live_owners = LiveLogicalFinalOutputOwners();
     uint32_t count = 0;
     for (uint32_t i = 0; i < kFinalOutputPoolSize; ++i) {
       count += final_outputs[i].state.load(std::memory_order_acquire) ==
                    FinalOutputState::kReady &&
-               !FinalOutputHasLiveLogicalOwner(i);
+               !live_owners[i];
     }
     return count;
   }
 
   bool RecoverOrphanReadyFinalOutputs() {
+    const auto live_owners = LiveLogicalFinalOutputOwners();
     bool progress = false;
     for (uint32_t i = 0; i < kFinalOutputPoolSize; ++i) {
       if (final_outputs[i].state.load(std::memory_order_acquire) !=
               FinalOutputState::kReady ||
-          FinalOutputHasLiveLogicalOwner(i)) {
+          live_owners[i]) {
         continue;
       }
       // kReady proves post completion and no Surface transaction has consumed
@@ -12484,9 +12529,15 @@ struct ZeroFGIndependentPresenter::Impl {
   }
 
   bool HasLogicalCapacityForSynthetic() const {
-    const uint32_t logical_total = CountLogicalOutputs();
-    const uint32_t logical_synthetic =
-        CountLogicalOutputs(CandidateKind::kSynthetic);
+    uint32_t logical_total = 0;
+    uint32_t logical_synthetic = 0;
+    for (const LogicalOutput& output : logical_outputs) {
+      if (output.state == LogicalOutputState::kFree) {
+        continue;
+      }
+      ++logical_total;
+      logical_synthetic += output.candidate.kind == CandidateKind::kSynthetic;
+    }
     const uint32_t free = kLogicalOutputCapacity - logical_total;
     // Preserve capacity both for every accepted/reserved Real currently
     // lacking a logical entry and for the maximum bounded Real ownership
@@ -12971,6 +13022,11 @@ struct ZeroFGIndependentPresenter::Impl {
     if (!job.active || job.chained_to_post) {
       return false;
     }
+    // A host-polled generator has no GPU timeline to chain to Post.
+    // Keep observing even a live ticket, including during drain.
+    if (job.submit.completion_semaphore == VK_NULL_HANDLE) {
+      return true;
+    }
     if (job.logical_index >= kLogicalOutputCapacity) {
       return true;
     }
@@ -13014,14 +13070,6 @@ struct ZeroFGIndependentPresenter::Impl {
     const uint32_t live_late_salvage = CountLiveLateSyntheticSalvage();
     late_salvage_high_water =
         std::max(late_salvage_high_water, live_late_salvage);
-    pipeline_snapshot_logical_total.store(CountLogicalOutputs(),
-                                          std::memory_order_relaxed);
-    pipeline_snapshot_logical_real.store(
-        CountLogicalOutputs(CandidateKind::kReal),
-        std::memory_order_relaxed);
-    pipeline_snapshot_logical_synthetic.store(
-        CountLogicalOutputs(CandidateKind::kSynthetic),
-        std::memory_order_relaxed);
     pipeline_snapshot_logical_high_water.store(logical_output_high_water,
                                                std::memory_order_relaxed);
     pipeline_snapshot_generation_jobs.store(CountGenerationJobs(),
@@ -13034,23 +13082,33 @@ struct ZeroFGIndependentPresenter::Impl {
     const uint64_t snapshot_now_ns = PresenterMonotonicTimeNs();
     std::array<std::array<uint32_t, size_t(LogicalOutputState::kCount)>, 2>
         logical_states = {};
-    uint32_t max_earlier_unfunded = 0;
+    uint64_t latest_waiting_post_sequence = 0;
+    bool has_waiting_post = false;
     uint32_t live_future_real_commitments = 0;
     uint32_t pending_uncommitted_real = 0;
     uint32_t pending_real_with_nominal_commitment = 0;
     uint32_t committed_real = 0;
+    uint32_t logical_total = 0;
+    uint32_t logical_real = 0;
+    uint32_t logical_synthetic = 0;
     const LogicalOutput* first_live_real = nullptr;
     const LogicalOutput* last_live_real = nullptr;
     for (const LogicalOutput& logical : logical_outputs) {
       if (logical.state == LogicalOutputState::kFree) {
         continue;
       }
+      ++logical_total;
+      if (logical.candidate.kind == CandidateKind::kReal) {
+        ++logical_real;
+      } else if (logical.candidate.kind == CandidateKind::kSynthetic) {
+        ++logical_synthetic;
+      }
       ++logical_states[size_t(logical.candidate.kind)]
                       [size_t(logical.state)];
       if (logical.state == LogicalOutputState::kWaitingPost) {
-        max_earlier_unfunded = std::max(
-            max_earlier_unfunded,
-            CountEarlierUnfundedFinalOutputs(logical.sequence_id));
+        latest_waiting_post_sequence =
+            std::max(latest_waiting_post_sequence, logical.sequence_id);
+        has_waiting_post = true;
       }
       if (logical.state != LogicalOutputState::kDropped &&
           logical.candidate.kind == CandidateKind::kReal) {
@@ -13078,6 +13136,23 @@ struct ZeroFGIndependentPresenter::Impl {
         }
       }
     }
+    // The earlier-unfunded count is monotonic by sequence. The maximum
+    // over WaitingPost entries is therefore the count before the latest one;
+    // compute it once instead of rescanning logical_outputs for each entry.
+    uint32_t max_earlier_unfunded = 0;
+    if (has_waiting_post) {
+      for (const LogicalOutput& logical : logical_outputs) {
+        max_earlier_unfunded +=
+            logical.sequence_id < latest_waiting_post_sequence &&
+            LogicalNeedsFutureFinalOutput(logical);
+      }
+    }
+    pipeline_snapshot_logical_total.store(logical_total,
+                                          std::memory_order_relaxed);
+    pipeline_snapshot_logical_real.store(logical_real,
+                                         std::memory_order_relaxed);
+    pipeline_snapshot_logical_synthetic.store(logical_synthetic,
+                                              std::memory_order_relaxed);
     future_real_commitment_high_water =
         std::max(future_real_commitment_high_water,
                  live_future_real_commitments);
@@ -13601,6 +13676,13 @@ struct ZeroFGIndependentPresenter::Impl {
         logical.synthetic_presentation_retired
             ? 0
             : logical.candidate.target_time_ns);
+    // A polled batch still needs to reacquire its images before Post.
+    // A first check timed to a whole output period can already be too late.
+    if (result.completion_semaphore == VK_NULL_HANDLE) {
+      job.next_observation_time_ns = std::min(
+          job.next_observation_time_ns,
+          SaturatingAddNs(generation_submit_ns, 2000000ull));
+    }
     generation_queue_wait_ns.Add(result.queue_wait_ns);
     generation_submit_host_ns.Add(result.submit_host_ns);
     last_generation_owner_stats = result.completion_owner_stats;
@@ -13628,10 +13710,8 @@ struct ZeroFGIndependentPresenter::Impl {
     source_protection_after_issue_sequence =
         xe::internal::source_issue_period_ring().sequence.load(
             std::memory_order_acquire);
-    // Generation has already published immutable image identity and a GPU
-    // timeline dependency. Make the candidate Post-actionable immediately;
-    // Post will wait on the dependency in Vulkan rather than requiring a CPU
-    // completion observation between the two stages.
+    // Publish the image identity now. Post can chain a GPU timeline
+    // immediately. Without one, PostJitActionable waits for a ready poll.
     logical.candidate.image = result.image;
     logical.candidate.view = result.view;
     logical.candidate.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -13735,6 +13815,11 @@ struct ZeroFGIndependentPresenter::Impl {
       job.next_observation_time_ns = StageObservationTimeNs(
           PresenterMonotonicTimeNs(), StageObservationRetryIntervalNs(),
           soft_deadline_ns, hard_deadline_ns);
+      if (job.submit.completion_semaphore == VK_NULL_HANDLE) {
+        job.next_observation_time_ns = std::min(
+            job.next_observation_time_ns,
+            SaturatingAddNs(PresenterMonotonicTimeNs(), kOwnershipPollIntervalNs));
+      }
       ++generation_poll_retry_scheduled_total;
       return poll;
     }
@@ -13842,6 +13927,14 @@ struct ZeroFGIndependentPresenter::Impl {
 
   bool PostJitActionable(LogicalOutput& logical, uint64_t now_ns) {
     if (logical.candidate.kind == CandidateKind::kSynthetic) {
+      // Both targeted and ordinary Post submissions pass this gate.
+      // PollGenerationJobs clears active after the adapter signals ready.
+      const uint32_t index = logical.candidate.synthetic_index;
+      if (index < kSyntheticPoolSize && generation_jobs[index].active &&
+          generation_jobs[index].submit.completion_semaphore ==
+              VK_NULL_HANDLE) {
+        return false;
+      }
       if (logical.post_submit_not_before_ns &&
           now_ns < logical.post_submit_not_before_ns &&
           !logical.post_jit_deferred_recorded) {
@@ -15402,9 +15495,25 @@ struct ZeroFGIndependentPresenter::Impl {
       return;
     }
     const uint64_t refresh_ns = main_surface_egress->RefreshCycleNs();
-    if (!refresh_ns || stable_output_quantum_ns <= refresh_ns + refresh_ns / 8) {
+    if (!refresh_ns) {
+      return;
+    }
+    if (stable_output_quantum_ns <= refresh_ns + refresh_ns / 8) {
       // No vsync to gain inside one output quantum. (There the lead drains
       // semantically: zerofg_mfg_tick_retire's short pairs, MfgShortPairWanted.)
+      // An advance learned at two refreshes or more per output (the display
+      // back from 60 to 120 Hz, x2 for a moment before x4) is handed back, one
+      // refresh an output: left in place it asked every output 8 to 42 ms
+      // before it could exist, until the next such moment (Gears x4
+      // 2026-12-30: 48-69 of 90 generated a second for 40 s).
+      if (presentation_advance_ns) {
+        presentation_advance_ns -= std::min(presentation_advance_ns, refresh_ns);
+        presentation_advance_outputs_since = 0;
+        presentation_advance_late_streak = 0;
+        presentation_advance_below_streak = 0;
+        presentation_advance_up_streak = 0;
+        ++presentation_advance_steps_down;
+      }
       return;
     }
     const int64_t band_ns = int64_t(refresh_ns) * 2;
@@ -16617,6 +16726,7 @@ struct ZeroFGIndependentPresenter::Impl {
     request.latency_mode = latency_mode;
     request.latency_generation = generation;
     request.desired_present_ns = present_not_before_ns;
+    request.lattice_target_ns = PresentationTargetNs(logical);
     request.output_quantum_ns = logical.candidate.semantic_output_quantum_ns;
     // Shadow reservation (egress, observation only): where this pair's Real B
     // is due after a Synthetic, and the operated depth D.
@@ -17539,9 +17649,10 @@ struct ZeroFGIndependentPresenter::Impl {
         std::max(pool_high_water_residency, CountUsedSlots());
     pool_high_water_final_output =
         std::max(pool_high_water_final_output, CountUsedFinalOutputs());
+    const uint32_t logical_synthetic_count =
+        CountLogicalOutputs(CandidateKind::kSynthetic);
     pool_high_water_logical_synthetic =
-        std::max(pool_high_water_logical_synthetic,
-                 CountLogicalOutputs(CandidateKind::kSynthetic));
+        std::max(pool_high_water_logical_synthetic, logical_synthetic_count);
     if (CountSyntheticProductionFrontier() >= kLogicalSyntheticCapacity &&
         !CountSyntheticBackingOwned() && !CountGenerationJobs()) {
       // Admitted S obligations fill the frontier while no physical backing is
@@ -17550,8 +17661,7 @@ struct ZeroFGIndependentPresenter::Impl {
       ++frontier_saturated_backing_idle_total;
     }
     logical_synthetic_ticket_high_water =
-        std::max(logical_synthetic_ticket_high_water,
-                 CountLogicalOutputs(CandidateKind::kSynthetic));
+        std::max(logical_synthetic_ticket_high_water, logical_synthetic_count);
     const uint32_t synthetic_egress = CountFinalOutputsOwnedBySynthetic();
     pool_high_water_final_output_synthetic =
         std::max(pool_high_water_final_output_synthetic, synthetic_egress);
@@ -19935,6 +20045,7 @@ struct ZeroFGIndependentPresenter::Impl {
   // pair rests, the pairs shortened (real-only ones among them).
   uint64_t mfg_drain_head_anchor_total = 0;
   static constexpr uint32_t kMfgLeadSamples = 4;
+  static constexpr int64_t kMfgShortMarginNs = 2000000;
   std::array<int64_t, kMfgLeadSamples> mfg_lead_samples = {};
   uint32_t mfg_lead_sample_count = 0;
   uint32_t mfg_lead_sample_next = 0;
@@ -20013,6 +20124,7 @@ struct ZeroFGIndependentPresenter::Impl {
   // D's own swings and Source stalls: a drain or a re-placement every 2-4 s.
   static constexpr uint64_t kPhaseRecoveryPhaseWindowNs = 4000000000ull;
   static constexpr uint32_t kPhaseRecoveryPhaseMinIssues = 64;
+  static constexpr uint32_t kPhaseRecoveryJumpIssues = 6;
   static constexpr int64_t kPhaseRecoveryLagQuantumDivisor = 4;
   static constexpr int64_t kPhaseRecoveryLagMinimumNs = 2000000;
   static constexpr uint32_t kPhaseRecoveryFrequencyIssues = 8;
