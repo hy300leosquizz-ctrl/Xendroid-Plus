@@ -1,31 +1,28 @@
 # ZeroFG in Xendroid+
 
-ZeroFG generates the frame halfway between two of the game's frames, so the
-screen shows twice the game's frame rate: 30 fps becomes 60, 60 becomes 120. It
-is **off by default** and has two modes:
+ZeroFG generates frames between two of the game's frames: one (x2), two (x3) or
+three (x4). 30 fps becomes 60, 90 or 120. It is **off by default** and has one
+engine: a dense optical flow that solves again the motion of what only one of
+the two frames shows, keeps the still interface in place and cleans what is left
+in doubt. At x3 and x4 the frames of a pair are made in one pass.
 
-- **Zero**: the quality engine. It rebuilds the scene as moving layers
-  (surfaces, the nearest moving object with its own matte, a screen layer for
-  HUDs), judged against a dense-flow picture. It leads when the camera moves.
-- **ReallyZero**: the economy engine. A dense optical flow with a cleanup pass,
-  at a fraction of Zero's cost and close to it wherever the camera holds still.
-
-The engine is ZeroFG's public release **v1.1.0** (Apache-2.0), vendored in
+The engine is ZeroFG's public release **v1.4.0** (Apache-2.0), vendored in
 `emulator-core/src/main/cpp/zerofg` (provenance in its `SOURCE.md`). How the
-engines work, and how they compare with LSFG 3.1 and win-fg clip by clip, is in
-the [ZeroFG README](https://github.com/hy300leosquizz-ctrl/ZeroFG#readme).
+engine works, and how it compares with LSFG 3.1 and LSFG 4 clip by clip, is in
+the [ZeroFG README](https://github.com/ZeroFGLabs/ZeroFG#readme).
 
 ## Turning it on and off
 
-- **Settings → Frame generation (ZeroFG):** Off, ReallyZero or Zero.
-- **In game, the Frame generation menu:** the same three choices, with the
-  menu's usual Keep, Undo and Make global.
+- **Settings → Frame generation (ZeroFG):** Off or On, and the multiplier (x2, x3
+  or x4), capped by what the screen's refresh rate holds.
+- **In game, the Frame generation menu:** the same choices, with the menu's usual
+  Keep, Undo and Make global.
 - **Recommended:** set the game's **Frame rate limit** to its own rate (30 or
   60). Its frames then arrive evenly, and so do the generated ones (see
   [Notes for heavy games](#notes-for-heavy-games)).
 
 The mode switches while the game runs. The renderer disconnects and drains the
-old session, returns the window, and builds the new mode's state; nothing is
+old session, returns the window, and builds the new state; nothing is
 destroyed from the Android UI callback. Only one frame-generation engine runs
 at a time: choosing another one turns ZeroFG off, and choosing ZeroFG stops the
 other. The menu reports the requested mode and the output that is actually
@@ -46,7 +43,7 @@ ZeroFG brings its own presenter instead of generating inside Xenia's:
   copied into an AHardwareBuffer image and handed to device B with a sync fd
   (`zerofg_device_handoff`), so device B never waits on device A's queue.
 - **Device B owns the window while ZeroFG runs** (main surface authority). It
-  generates the middle frames and presents real and generated frames in order;
+  generates the frames in between and presents real and generated frames in order;
   Xenia's presenter keeps rendering but gives the surface to it, and takes it
   back on Off or on any failure.
 - **GPU priority.** Device B asks for `VK_QUEUE_GLOBAL_PRIORITY_HIGH`
@@ -62,7 +59,7 @@ ZeroFG brings its own presenter instead of generating inside Xenia's:
 
 ## Pacing
 
-Generating the middle frame is half the work. The other half, and the one that
+Generating the frames in between is half the work. The other half, and the one that
 took longest, is showing every frame at the right moment without holding the
 game back. It is not perfect, nothing is, but it comes close:
 
@@ -120,7 +117,8 @@ pass `spirv-val --target-env vulkan1.0`.
 
 ## Tested
 
-- **Phone:** Xiaomi 25102PCBEG (Adreno 840, Android 16), Turnip.
+- **Phone, with the first port (ZeroFG 1.1, two modes):** Xiaomi 25102PCBEG
+  (Adreno 840, Android 16), Turnip.
   - Gears of War 3, one fixed scene, Off → ReallyZero → Off → Zero → Off:
     the real frames reach the display 46.5 ms (ReallyZero) and 47.8 ms (Zero)
     later than Off at the median (Off: 26.8 ms), with even pacing at 30 → 60.
@@ -135,7 +133,7 @@ pass `spirv-val --target-env vulkan1.0`.
   the JVM tests cover the in-game menu, Keep/Undo, the settings catalog and
   schema, and the English and Portuguese strings; the JNI declarations and the
   native vblank-pacer and frame-statistics tests pass.
-- **Other GPUs:** the engines are measured on the Adreno 650 and a Radeon Vega
+- **Other GPUs:** the engine is measured on the Adreno 650 and a Radeon Vega
   in the ZeroFG laboratory. Mali and Xclipse were not tested in this host.
 
 ## Notes for heavy games
@@ -157,4 +155,4 @@ Halo 3)** keeps the frames even and the output at 60.
   waiting on its own GPU, and `source_bp_waits/ms` is the game waiting on
   ZeroFG.
 - `ZeroFGLatencyBatch` has the real frames' IssueSwap-to-display samples, for
-  Off and both modes.
+  Off and On.

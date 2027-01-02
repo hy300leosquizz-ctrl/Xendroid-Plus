@@ -119,9 +119,9 @@ and performance and accuracy work measured frame by frame on real hardware.
   frame-rate limits (unlimited, or **15, 20, 30, 40 to 120 FPS**).
 - **Output scaling and sharpening**: FSR, CAS, SGSR1 and **SGSR1 Edge Direction**
   (FP16 by default).
-- **ZeroFG 1.3** (experimental, off by default): unified **RZ+** frame-generation
-  engine (`HUD S.H.I.E.L.D.`, `Motion R.A.N.G.E.`, `Clean S.C.O.U.T.`, and Mali
-  `sync_fd=-1` presenter fix) with an **On / Off** toggle and **`x2` / `x3` / `x4`**
+- **ZeroFG 1.4** (experimental, off by default): unified **RZ+** frame-generation
+  engine (`Motion M.E.D.I.C.`, `HUD S.H.I.E.L.D. 2.0`, `Scene C.U.T.`,
+  `Engine D.I.E.T.` and the presenter's `Pacer S.N.A.P.`) with an **On / Off** toggle and **`x2` / `x3` / `x4`**
   multipliers (capped by display refresh rate; requires a qualified Vulkan 1.3 path
   — see [integration and validation notes](docs/ZEROFG.md)). Also supports Win-FG
   and LSFG (with your own `Lossless.dll`).

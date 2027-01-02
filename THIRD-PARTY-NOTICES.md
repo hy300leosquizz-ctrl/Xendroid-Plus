@@ -23,7 +23,7 @@ upstream BSD/MIT files.
 | XeniOS (`XeniOS` ARM64 backend) | ARM64 LSE `CASAL` leaf thunk reserve fallback (`7e483f44`) | `emulator-core/src/main/cpp/xenia/LICENSE` (BSD-3-Clause) |
 | aX360e (`aenu1/ax360e`) | Android SAF (`content://`) multi-file document tree VFS bridge (`saf_tree_device.h` adapted from `document_file`) & Adreno 6xx `bcenabler` integration; from commit `4507af406`, opening a Mesa driver without the system Vulkan loader on Arm Mali (`vulkan_mesa_icd_android.cc`) and its `libhardware.so` stand-in (`vk_hwstub.c`), and the starting point of the swapchain over native buffers (`vulkan_wsi_android.cc`) | WTFPL (`SPDX-License-Identifier: WTFPL`); the swapchain part is BSD-3-Clause (`xenia/LICENSE`) |
 | LLVM libc++ (`libc++_shared.so`, only loaded with a Mesa driver opened directly on Arm Mali) | Android NDK 29.0.14206865 | Apache-2.0 WITH LLVM-exception (`NOTICE` of the NDK) |
-| ZeroFG | Release v1.3.0 (`1e4b887`); provenance and mode mapping in `zerofg/SOURCE.md` | `zerofg/LICENSE` (Apache-2.0); Xenia-derived presenter glue retains its BSD notices |
+| ZeroFG | Release v1.4.0 (`e642f8d`); provenance and mode mapping in `zerofg/SOURCE.md` | `zerofg/LICENSE` (Apache-2.0); Xenia-derived presenter glue retains its BSD notices |
 | Mbed TLS (kernel crypto and XEX decryption) | Mbed-TLS/mbedtls `068ff080b369adfac81509f9b57b2afabaf82dc5` (3.6.7; only the crypto sources the build uses) | `xenia/third_party/mbedtls/LICENSE` (Apache-2.0 OR GPL-2.0-or-later) |
 | libjuice (System Link P2P ICE / STUN / TURN) | paullouisageneau/libjuice `v1.7.6` | `xenia/third_party/libjuice/LICENSE` (MPL-2.0) |
 | miniupnpc (UPnP IGD port mapping) | miniupnp/miniupnp `miniupnpc_2_3_5` (`2.3.5`) | `xenia/third_party/miniupnp/miniupnpc/LICENSE` (BSD-3-Clause) |

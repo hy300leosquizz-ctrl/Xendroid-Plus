@@ -122,9 +122,9 @@ aparelhos reais.
   de FPS por jogo (ilimitado, ou **15, 20, 30, 40 a 120 FPS**).
 - **Escala e nitidez da imagem**: FSR, CAS, SGSR1 e **SGSR1 Edge Direction** (em FP16
   por padrão).
-- **ZeroFG 1.3** (experimental, desligado por padrão): motor único **RZ+** de geração
-  de quadros (`HUD S.H.I.E.L.D.`, `Motion R.A.N.G.E.`, `Clean S.C.O.U.T.` e correção de
-  `sync_fd=-1` no Mali) com chave **Ligado / Desligado** e multiplicadores **`x2` /
+- **ZeroFG 1.4** (experimental, desligado por padrão): motor único **RZ+** de geração
+  de quadros (`Motion M.E.D.I.C.`, `HUD S.H.I.E.L.D. 2.0`, `Scene C.U.T.`, `Engine D.I.E.T.`
+  e o `Pacer S.N.A.P.` do presenter) com chave **Ligado / Desligado** e multiplicadores **`x2` /
   `x3` / `x4`** (limitado à taxa de atualização da tela; exige caminho Vulkan 1.3
   qualificado — veja as [notas de integração e validação](docs/ZEROFG.md)). Também
   suporta Win-FG e LSFG (com o seu próprio `Lossless.dll`).
