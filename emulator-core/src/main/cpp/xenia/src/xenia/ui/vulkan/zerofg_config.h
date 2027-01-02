@@ -17,15 +17,13 @@ DECLARE_bool(zerofg_free_output);
 DECLARE_bool(zerofg_vsync_quantizer);
 DECLARE_bool(zerofg_tight_reach_on);
 DECLARE_bool(zerofg_pushed_phase_retire);
+DECLARE_bool(zerofg_vsync_measured);
 DECLARE_bool(zerofg_mfg_tick_retire);
 // MFG: the most outputs per pair the user allows (2, 3 or 4; an internal build with kZeroFGMfgMaxN 4 reads it).
 DECLARE_uint32(zerofg_multiplier);
 namespace xe::ui::vulkan {
 
-enum class ZeroFGSelection { kOff, kZero, kReallyZero };
-
-// zerofg::CreateInfo::zero_options: none (Zero light and the x4 quarters were retired with the old Zero, which no mode selects now).
-inline uint32_t ZeroFGZeroOptions() { return 0u; }
+enum class ZeroFGSelection { kOff, kReallyZero };
 
 inline ZeroFGSelection StartupZeroFGSelection() {
   const std::string& mode = cvars::zerofg_mode;
@@ -61,7 +59,6 @@ inline ZeroFGSelection GetZeroFGSelection() {
 inline uint32_t RequestedZeroFGMode() {
   switch (GetZeroFGSelection()) {
     case ZeroFGSelection::kReallyZero: return 1;
-    case ZeroFGSelection::kZero: return 2;
     default: return 0;
   }
 }
@@ -87,8 +84,6 @@ inline const char* ZeroFGSelectionName() {
   switch (GetZeroFGSelection()) {
     case ZeroFGSelection::kOff:
       return "OFF";
-    case ZeroFGSelection::kZero:
-      return "ZERO";
     case ZeroFGSelection::kReallyZero:
       return "REALLYZERO";
   }

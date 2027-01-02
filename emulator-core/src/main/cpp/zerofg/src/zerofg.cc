@@ -25,13 +25,14 @@ std::unique_ptr<Interpolator> Interpolator::Create(
       create_info.frame_context_count > 8) {
     return fail(Status::kInvalidArgument);
   }
-  if (create_info.mode != Mode::kZero && create_info.mode != Mode::kReallyZero) {
+  if (create_info.mode != Mode::kReallyZero) {
     return fail(Status::kInvalidArgument);
   }
 
-  // Auto takes the generic fast paths the device really has enabled (Modern:
-  // half colour, subgroup propagation, hardware cubic); Compat runs the golden
-  // forms. QCOM is the Modern backend (no QCOM-specific form measured to pay).
+  // Auto takes the fast paths the device really has enabled (Modern: subgroup
+  // operations); Compat runs the forms that need none, slower, and with the
+  // motion repair to the same picture. QCOM is the Modern backend (no
+  // QCOM-specific form measured to pay).
   Backend resolved_backend = create_info.backend;
   if (resolved_backend == Backend::kAuto) {
     resolved_backend = Backend::kModern;
@@ -46,10 +47,8 @@ std::unique_ptr<Interpolator> Interpolator::Create(
       !create_info.capabilities.synchronization2_enabled) {
     return fail(Status::kUnsupported);
   }
-  // Both engines have one context whatever the frame context index: the surfaces, the search under way and the flow's
-  // starts are history, and one per index would see only some of the pairs and work from history several pairs old.
+  // The engine has one context whatever the frame context index: the flow's starts are history, and one per index would see only some of the pairs and work from history several pairs old.
   // What must differ per index is only the descriptor sets that bind the Reals and the output: they keep one copy each.
-  const bool zero = create_info.mode == Mode::kZero;
   const uint32_t context_count = 1u;
   std::vector<std::unique_ptr<AlgorithmContext>> contexts;
   contexts.reserve(context_count);
@@ -57,8 +56,7 @@ std::unique_ptr<Interpolator> Interpolator::Create(
     CreateInfo context_create_info = create_info;
     context_create_info.backend = resolved_backend;
     Status context_status = Status::kSuccess;
-    std::unique_ptr<AlgorithmContext> context =
-        zero ? CreateRc7Context(context_create_info, &context_status) : CreateDfContext(context_create_info, &context_status);
+    std::unique_ptr<AlgorithmContext> context = CreateDfContext(context_create_info, &context_status);
     if (!context) {
       return fail(context_status);
     }
@@ -116,19 +114,40 @@ Status Interpolator::Interpolate(VkCommandBuffer command_buffer,
     return Status::kInvalidArgument;
   }
   AlgorithmContext* const context = contexts_[contexts_.size() == 1 ? 0 : frame_context_index].get();
-  // The same pair as the last record (MFG: another phase of it): both sequences known and equal to that record's, the same geometry,
-  // and one context for every index (it holds the pair's work). The engine then records only what depends on the phase.
-  // x2 never repeats: two middles of one pair are a host recording the pair again (after a recording it did not submit, say), and that
-  // record must be whole, as it always was. Only another phase, or a middle after another phase, is a repeat.
-  const bool other_phase = std::abs(phase - 0.5f) > 0.0001f || std::abs(pair_phase_ - 0.5f) > 0.0001f;
-  const bool repeat = contexts_.size() == 1 && pair_valid_ && !pair_hud_ && other_phase && previous.sequence != 0 && current.sequence != 0 &&
-                      previous.sequence == pair_previous_ && current.sequence == pair_current_ && SameGeometry(previous, pair_geometry_[0]) &&
-                      SameGeometry(current, pair_geometry_[1]);
+  const bool repeat = Repeats(previous, current, phase);
   context->SetPairRepeat(repeat);
   const Status status = context->Interpolate(command_buffer, previous, current, phase, output);
   context->SetPairRepeat(false);
   NotePair(status == Status::kSuccess, false, previous, current, phase);
   return status;
+}
+
+Status Interpolator::Interpolate(VkCommandBuffer command_buffer, uint32_t frame_context_index, const Image& previous, const Image& current,
+                                 const float* phases, const Image* outputs, uint32_t count) {
+  if (frame_context_index >= frame_context_count_ || !phases || !outputs || count == 0) return Status::kInvalidArgument;
+  if (count == 1) return Interpolate(command_buffer, frame_context_index, previous, current, phases[0], outputs[0]);
+  for (uint32_t k = 1; k < count; ++k)
+    if (!(phases[k] > phases[k - 1])) return Status::kInvalidArgument;
+  AlgorithmContext* const context = contexts_[contexts_.size() == 1 ? 0 : frame_context_index].get();
+  const bool repeat = Repeats(previous, current, phases[0]);
+  context->SetPairRepeat(repeat);
+  const Status status = context->InterpolateAll(command_buffer, previous, current, phases, outputs, count);
+  context->SetPairRepeat(false);
+  NotePair(status == Status::kSuccess, false, previous, current, phases[count - 1]);
+  return status;
+}
+
+uint32_t Interpolator::PicturesTogether() const { return contexts_.size() == 1 ? contexts_[0]->PicturesTogether() : 1u; }
+
+// The same pair as the last record (MFG: another phase of it): both sequences known and equal to that record's, the same geometry,
+// and one context for every index (it holds the pair's work). The engine then records only what depends on the phase.
+// x2 never repeats: two middles of one pair are a host recording the pair again (after a recording it did not submit, say), and that
+// record must be whole, as it always was. Only another phase, or a middle after another phase, is a repeat.
+bool Interpolator::Repeats(const Image& previous, const Image& current, float phase) const {
+  const bool other_phase = std::abs(phase - 0.5f) > 0.0001f || std::abs(pair_phase_ - 0.5f) > 0.0001f;
+  return contexts_.size() == 1 && pair_valid_ && !pair_hud_ && other_phase && previous.sequence != 0 && current.sequence != 0 &&
+         previous.sequence == pair_previous_ && current.sequence == pair_current_ && SameGeometry(previous, pair_geometry_[0]) &&
+         SameGeometry(current, pair_geometry_[1]);
 }
 
 void Interpolator::NotePair(bool valid, bool hud, const Image& previous, const Image& current, float phase) {
@@ -182,14 +201,11 @@ Status Interpolator::Interpolate(VkCommandBuffer command_buffer,
   bool repeated = false;
   const Status status = hud_->Record(
       command_buffer, previous, current, previous_hud, current_hud, output, repeat,
-      [&](const Image& a, const Image& b, const Image& out, const Image& screen, bool layer_repeat) {
-        // What the layer leaves in the pictures is HUD too: the engine's screen (RC7) hears it from the planes.
+      [&](const Image& a, const Image& b, const Image& out, const Image& /*screen*/, bool layer_repeat) {
         repeated = layer_repeat;
-        context->SetScreenTruth(&screen);
         context->SetPairRepeat(layer_repeat);
         const Status s = context->Interpolate(command_buffer, a, b, phase, out);
         context->SetPairRepeat(false);
-        context->SetScreenTruth(nullptr);
         return s;
       });
   // A plane that does not fit this pair: the pair without the layer (nothing was recorded for it).

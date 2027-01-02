@@ -29,21 +29,13 @@ enum class Status {
   kVulkanError,
 };
 
-// The two engines (ZeroFG 1.1; in 1.0 both names meant the RC3 engine, which
-// is gone).
+// ZeroFG has one engine: a dense optical flow solved at half resolution and
+// started from the camera's motion, a synthesis at the asked phase, a hold for
+// the HUD that stays in place, and a cleanup where the flow doubts. It keeps
+// its development name, ReallyZero. The layered engine of 1.1 (Zero, RC7) is
+// no longer in the library.
 enum class Mode : uint8_t {
-  // Zero, the quality engine (RC7): the pair explained as layers (surfaces
-  // that move as a whole, the nearest moving object with its own matte, a
-  // screen layer for what holds still on the screen) over the dense-flow
-  // picture, which a judge takes back where the layers contradict
-  // themselves. Everything is found and composed on the GPU, in the host's
-  // command buffer.
-  kZero = 0,
-  // ReallyZero, the economy engine: a dense optical flow solved at half
-  // resolution, a midpoint synthesis and a cleanup where the flow doubts.
   kReallyZero = 1,
-  // The same engines by their development names.
-  kRC7 = kZero,
   kDenseFlow = kReallyZero,
 };
 
@@ -73,6 +65,12 @@ struct VulkanContext {
   PFN_vkGetInstanceProcAddr get_instance_proc_addr = nullptr;
 
   const VkAllocationCallbacks* allocator = nullptr;
+
+  // Optional. Called immediately before each compute pipeline creation.
+  // Return VK_NULL_HANDLE or a cache owned by this device. The host keeps
+  // it alive and externally synchronized throughout creation, and keeps
+  // this callback valid for the context lifetime.
+  VkPipelineCache (*pipeline_cache)(VkDevice device) = nullptr;
 };
 
 struct Image {
@@ -111,30 +109,13 @@ struct Image {
 struct CreateInfo {
   VulkanContext vulkan;
 
-  Mode mode = Mode::kZero;
+  Mode mode = Mode::kReallyZero;
   Backend backend = Backend::kAuto;
   Capabilities capabilities;
 
   // Number of independent GPU resource contexts used for
   // frames in flight.
   uint32_t frame_context_count = 3;
-
-  // Zero's development switches (Mode::kZero only; ZeroOption bits), fixed
-  // for the Interpolator's life: the host makes a new one to change them.
-  uint32_t zero_options = 0;
-};
-
-// CreateInfo::zero_options (slimming, 2026-11-18; lab docs/ZERO_SLIM_2026-11.md).
-enum ZeroOption : uint32_t {
-  // Zero light: one background surface, one render pass, the lattice's
-  // mattes without the guided filter. The render about 40 % cheaper on the
-  // Adreno 840; the same or better on the real clips, weaker where several
-  // rigid surfaces cross.
-  kZeroLight = 1u,
-  // MFG: the phases away from the middle (outside 0.3-0.7: x4's quarters)
-  // show the dense-flow base's picture; the layers' picture only near the
-  // middle. The pair's decisions are still made on its first record.
-  kZeroQuarterBase = 2u,
 };
 
 class AlgorithmContext;
@@ -191,6 +172,22 @@ class Interpolator {
                      float phase,
                      const Image& output);
 
+  // The pictures of one pair at once (x3, x4), phases rising: the same pictures as one call above for each, in one command buffer, and for less
+  // (two or three outputs that the engine writes itself are made in one pass; anything else is recorded one after the
+  // other). All of them complete together. Everything said above holds for every output, and the call counts as `count` records:
+  // frame_context_count at least count + 1, and frame_context_index not reused before this submission has completed.
+  Status Interpolate(VkCommandBuffer command_buffer,
+                     uint32_t frame_context_index,
+                     const Image& previous,
+                     const Image& current,
+                     const float* phases,
+                     const Image* outputs,
+                     uint32_t count);
+
+  // How many pictures of a pair that call makes in one pass at the last Resize's size and formats: with 1 it only saves the host's calls, and
+  // the first picture is better asked for alone.
+  uint32_t PicturesTogether() const;
+
   // The HUD of one Real, as a host that sees the draws can give it (ARMSX2's
   // ZeroGS, from the PS2's GS): every HUD draw drawn a second time,
   // with the game's own blend, into a plane cleared to black (p) and one
@@ -210,9 +207,7 @@ class Interpolator {
   // something was drawn over) is interpolated as always. A plane with no
   // image, a Real that is not A2B10G10R10, or any plane that does not fit
   // makes this exactly the call above: the HUD layer never fails a frame. The
-  // engine gets the HUD-free pictures with sequence 0. Zero also hears where
-  // the layer left a HUD that stays in place (digits changing on a panel) and
-  // adds it to its own screen, so it never moves pieces of it. Every phase
+  // engine gets the HUD-free pictures with sequence 0. Every phase
   // (x2, x3, x4): another phase of the same pair, with the same planes,
   // reuses the HUD-free pictures and records only what depends on the phase.
   Status Interpolate(VkCommandBuffer command_buffer,
@@ -241,6 +236,7 @@ class Interpolator {
   VkFormat input_format_ = VK_FORMAT_UNDEFINED, output_format_ = VK_FORMAT_UNDEFINED;
   // The pair of the last successful plain record (MFG: a call with the same pair records only the new phase).
   static bool SameGeometry(const Image& a, const Image& b);
+  bool Repeats(const Image& previous, const Image& current, float phase) const;
   void NotePair(bool valid, bool hud, const Image& previous, const Image& current, float phase);
   bool pair_valid_ = false;
   bool pair_hud_ = false;  // the last record went through the HUD layer (only the layer repeats it)

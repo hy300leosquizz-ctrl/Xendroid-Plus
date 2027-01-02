@@ -19,23 +19,31 @@ class AlgorithmContext {
                              const Image& current, float phase,
                              const Image& output) = 0;
 
-  // The screen as the host knows it (the HUD planes: the HUD layer's code image, src/hud/hud_layer.h), for the records that follow until
-  // it is cleared (nullptr). An engine without a screen of its own ignores it; Zero adds it to its own guess
-  // (shaders/rc7/rc7_hudgs.comp).
-  virtual void SetScreenTruth(const Image* /*screen*/) {}
+  // Several pictures of one pair (x3/x4) in one record: an engine that can makes them together, any other one after the other. Every argument as
+  // Interpolate's; the phases rise.
+  virtual Status InterpolateAll(VkCommandBuffer command_buffer, const Image& previous, const Image& current, const float* phases, const Image* outputs, uint32_t count) {
+    for (uint32_t k = 0; k < count; ++k) {
+      if (k) SetPairRepeat(true);
+      const Status status = Interpolate(command_buffer, previous, current, phases[k], outputs[k]);
+      if (status != Status::kSuccess) return status;
+    }
+    return Status::kSuccess;
+  }
+
+  // How many pictures InterpolateAll makes together, where the outputs allow it (1: it records them one after the other).
+  virtual uint32_t PicturesTogether() const { return 1; }
 
   // MFG (x3/x4): the next Interpolate is another phase of the pair this context recorded last (Interpolator::Interpolate decides it from
-  // the sequences and the geometry). The engine then records only what depends on the phase: the per-pair work (the flow, Zero's
-  // surfaces and layers down to the mattes) is the last record's. Cleared after the call.
+  // the sequences and the geometry). The engine then records only what depends on the phase: the per-pair work (the flow) is the
+  // last record's. Cleared after the call.
   virtual void SetPairRepeat(bool /*repeat*/) {}
 };
 
 // ReallyZero, the dense flow (Mode::kReallyZero): one context whatever the frame context index.
 std::unique_ptr<AlgorithmContext> CreateDfContext(const CreateInfo& create_info, Status* status);
-// Zero, RC7 (Mode::kZero): one context whatever the frame context index.
-std::unique_ptr<AlgorithmContext> CreateRc7Context(const CreateInfo& create_info, Status* status);
 
-// The dense flow as a source for Zero: it solves the A -> B flow down to `finest` and, on request, the middle picture Zero builds on.
+// The dense flow as a source for an engine built on it (the laboratory's layered engines; the library has none now): it solves the
+// A -> B flow down to `finest` and, on request, the middle picture such an engine builds on.
 // The flow is a vec2 per pixel of the finest level, in that level's pixels, at flow_offset() vec2s into flow_buffer(), written by the
 // compute stage.
 class DenseFlowSource {
@@ -43,10 +51,13 @@ class DenseFlowSource {
   virtual ~DenseFlowSource() = default;
   virtual Status Resize(uint32_t width, uint32_t height, VkFormat input_format) = 0;
   virtual Status RecordFlow(VkCommandBuffer command_buffer, const Image& previous, const Image& current) = 0;
-  // The flow and the dense-flow middle picture.
+  // RecordPicture needs picture and motion inputs of the same size.
   virtual Status RecordPicture(VkCommandBuffer command_buffer, const Image& previous, const Image& current, const Image& output) = 0;
-  // The flow from `previous` and `current`, the picture's last steps from larger Reals into a larger image: their size, set before Resize.
+  // Set before Resize. The request persists until changed, with (0, 0) restoring the motion size.
+  // Both motion extents must equal the picture extents divided by one integer scale, rounded down.
+  // After a change, Resize before recording pictures. Flow alone keeps the last resized geometry.
   virtual void SetPictureSize(uint32_t width, uint32_t height) = 0;
+  // Estimate motion on previous/current and sample the two full picture views into a picture-sized output.
   virtual Status RecordPictureFrom(VkCommandBuffer command_buffer, const Image& previous, const Image& current, const Image& picture_previous, const Image& picture_current, const Image& output) = 0;
   // For the next RecordPicture / RecordPictureFrom only: the picture at `phase` instead of the middle, and with `repeat` the pair of the
   // last record again (its flow is kept; only the picture is recorded). Reset by that call.

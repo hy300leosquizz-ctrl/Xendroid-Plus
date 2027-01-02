@@ -14,7 +14,7 @@ class Adapter {
   static std::unique_ptr<Adapter> Create(
       const VulkanContext& vulkan, uint32_t frame_context_count,
       Mode mode, Backend backend, const Capabilities& capabilities,
-      Status* status = nullptr, uint32_t zero_options = 0);
+      Status* status = nullptr);
 
   ~Adapter();
 
@@ -27,6 +27,14 @@ class Adapter {
   Status Interpolate(VkCommandBuffer command_buffer,
                      uint32_t frame_context_index, const Image& previous,
                      const Image& current, float phase, const Image& output);
+
+  // The pictures of one pair at once (x3, x4), in one command buffer.
+  Status Interpolate(VkCommandBuffer command_buffer,
+                     uint32_t frame_context_index, const Image& previous,
+                     const Image& current, const float* phases,
+                     const Image* outputs, uint32_t count);
+  // How many of them one pass makes (1: none together).
+  uint32_t PicturesTogether() const;
 
  private:
   explicit Adapter(std::unique_ptr<Interpolator> interpolator);

@@ -220,6 +220,14 @@ DEFINE_bool(
     "dropped. Renamed from zerofg_vsync_retire, which shipped off. Read when "
     "ZeroFG's output starts (switch frame generation off and on to apply).",
     "Vulkan");
+DEFINE_bool(
+    zerofg_vsync_measured, true,
+    "Main Surface: when every vsync has an output (x4 30 on 120 Hz, x3 on 90, "
+    "x2 30 on 60), the vsync phase follows how long the last outputs really "
+    "needed, instead of being pushed by one late output and shed by dropping "
+    "a generated frame. Read when ZeroFG's output starts (switch frame "
+    "generation off and on to apply).",
+    "Vulkan");
 DEFINE_uint32(
     zerofg_multiplier, 2,
     "Frame generation multiplier: 2 (one generated frame per game "
@@ -1662,9 +1670,7 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
                                paint_context_.vulkan_surface,
                                bound_selection == ZeroFGSelection::kReallyZero
                                    ? 1u
-                                   : bound_selection == ZeroFGSelection::kZero
-                                         ? 2u
-                                         : 0u);
+                                   : 0u);
     if (generation_context_ready && !connected) {
       XELOGW("ZeroFGC0: independent surface unavailable; preserving the "
              "normal XenDroid presenter");
@@ -2594,6 +2600,18 @@ struct VulkanPresenter::ZeroFGGenerationContext {
   std::array<std::unique_ptr<GuestOutputImage>, kContextCount> outputs;
   std::array<bool, kContextCount> output_initialized = {};
   std::array<bool, kContextCount> output_busy = {};
+  // The other pictures of a pair, made with the first one asked for (x3, x4:
+  // ZeroFG makes them in one pass for less) and kept until the presenter asks
+  // for each. Nobody else knows of them: once another pair is asked for, those
+  // that were not wanted are free again (the same queue orders their reuse).
+  struct Ahead {
+    bool valid = false;
+    uint64_t previous_source_id = 0;
+    uint64_t current_source_id = 0;
+    uint32_t frame_index = 0;
+    uint32_t frame_count = 0;
+  };
+  std::array<Ahead, kContextCount> ahead = {};
   VkSemaphore completion_timeline = VK_NULL_HANDLE;
   VkQueryPool timestamp_query_pool = VK_NULL_HANDLE;
   uint32_t timestamp_valid_bits = 0;
@@ -2914,14 +2932,6 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(
     bool execute_ui_drawers) {
   if (GetZeroFGSelection() !=
       zerofg_bound_selection_.load(std::memory_order_acquire)) {
-    return PaintResult::kNotPresentedConnectionOutdated;
-  }
-  // Zero's switches (zerofg_zero_light, zerofg_zero_quarter_base) are fixed
-  // for an adapter's life: a change rebuilds ZeroFG as a mode change does.
-  if (zerofg_bound_selection_.load(std::memory_order_acquire) ==
-          ZeroFGSelection::kZero &&
-      ZeroFGZeroOptions() !=
-          zerofg_bound_zero_options_.load(std::memory_order_acquire)) {
     return PaintResult::kNotPresentedConnectionOutdated;
   }
   if (zerofg_independent_presenter_ &&
@@ -4135,8 +4145,6 @@ bool VulkanPresenter::ScheduleGuestOutput() {
 
 bool VulkanPresenter::EnsureZeroFGSessionForMode() {
   const ZeroFGSelection requested = GetZeroFGSelection();
-  zerofg_bound_zero_options_.store(ZeroFGZeroOptions(),
-                                   std::memory_order_release);
   if (requested == ZeroFGSelection::kOff) {
     zerofg_bound_selection_.store(ZeroFGSelection::kOff,
                                   std::memory_order_release);
@@ -4869,11 +4877,9 @@ bool VulkanPresenter::PrepareZeroFGGenerationContext(
         ZeroFGBuildGuard::Get().Build("adapter", context->compat_backend);
     context->adapter = zerofg::xenia::Adapter::Create(
         vulkan, ZeroFGGenerationContext::kContextCount,
-        zerofg_bound_selection_.load(std::memory_order_acquire) == ZeroFGSelection::kReallyZero ? zerofg::Mode::kDenseFlow
-                                : zerofg::Mode::kRC7,
+        zerofg::Mode::kReallyZero,
         backend_fallback ? zerofg::Backend::kCompat : zerofg::Backend::kAuto,
-        capabilities, &adapter_status,
-        zerofg_bound_zero_options_.load(std::memory_order_acquire));
+        capabilities, &adapter_status);
   }
   if (!context->adapter) {
     util::DestroyAndNullHandle(dfn.vkDestroyQueryPool, device,
@@ -5116,6 +5122,26 @@ bool VulkanPresenter::ProcessZeroFGGeneration(
   }
 
   ZeroFGGenerationContext& context = *zerofg_vulkan_context_->generation;
+  // This picture may have been made with the first one of its pair. What is
+  // left of another pair, or of another size, was not wanted.
+  uint32_t selected = UINT32_MAX;
+  for (uint32_t i = 0; i < ZeroFGGenerationContext::kContextCount; ++i) {
+    ZeroFGGenerationContext::Ahead& ahead = context.ahead[i];
+    if (!ahead.valid) {
+      continue;
+    }
+    if (ahead.previous_source_id != request.previous_source_id ||
+        ahead.current_source_id != request.current_source_id ||
+        ahead.frame_count != request.frame_count ||
+        context.extent.width != request.extent.width ||
+        context.extent.height != request.extent.height) {
+      ahead.valid = false;
+      context.output_busy[i] = false;
+    } else if (ahead.frame_index == request.frame_index) {
+      selected = i;
+    }
+  }
+  const bool made_ahead = selected != UINT32_MAX;
   if (context.extent.width != request.extent.width ||
       context.extent.height != request.extent.height) {
     const uint64_t setup_begin_ns = GetZeroFGMonotonicTimeNs();
@@ -5167,8 +5193,8 @@ bool VulkanPresenter::ProcessZeroFGGeneration(
     return fail(FailureStage::kPreparationYield);
   }
 
-  uint32_t selected = UINT32_MAX;
-  for (uint32_t i = 0; i < ZeroFGGenerationContext::kContextCount; ++i) {
+  for (uint32_t i = 0;
+       !made_ahead && i < ZeroFGGenerationContext::kContextCount; ++i) {
     if (!context.output_busy[i]) {
       context.output_busy[i] = true;
       selected = i;
@@ -5178,8 +5204,30 @@ bool VulkanPresenter::ProcessZeroFGGeneration(
   if (selected == UINT32_MAX) {
     return fail(FailureStage::kSyntheticPool);
   }
-  const auto release_before_submit = [&context, selected]() {
-    context.output_busy[selected] = false;
+  // With the first picture of a pair, the ones after it where as many outputs
+  // are free.
+  std::array<uint32_t, ZeroFGIndependentPresenter::kZeroFGMfgMaxN> together = {
+      selected};
+  uint32_t together_count = 1;
+  if (!made_ahead && request.frame_index + 1 < request.frame_count) {
+    const uint32_t wanted = request.frame_count - request.frame_index;
+    if (wanted <= together.size() &&
+        wanted <= context.adapter->PicturesTogether()) {
+      for (uint32_t i = 0; i < ZeroFGGenerationContext::kContextCount &&
+                           together_count < wanted;
+           ++i) {
+        if (!context.output_busy[i]) {
+          together[together_count++] = i;
+        }
+      }
+      if (together_count < wanted) {
+        together_count = 1;
+      }
+    }
+  }
+  const auto release_before_submit = [&context, selected, made_ahead]() {
+    // A picture already made stays kept for the next time it is asked for.
+    context.output_busy[selected] = made_ahead;
   };
   uint32_t occupancy = 0;
   for (bool busy : context.output_busy) {
@@ -5235,7 +5283,10 @@ bool VulkanPresenter::ProcessZeroFGGeneration(
                            0, nullptr, uint32_t(xe::countof(real_acquires)),
                            real_acquires);
 
-  if (!context.output_initialized[selected]) {
+  for (uint32_t k = 0; k < together_count; ++k) {
+    if (context.output_initialized[together[k]]) {
+      continue;
+    }
     VkImageMemoryBarrier initialize = {
         VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     initialize.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -5243,7 +5294,7 @@ bool VulkanPresenter::ProcessZeroFGGeneration(
     initialize.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     initialize.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     initialize.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    initialize.image = context.outputs[selected]->image();
+    initialize.image = context.outputs[together[k]]->image();
     initialize.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     initialize.subresourceRange.levelCount = 1;
     initialize.subresourceRange.layerCount = 1;
@@ -5295,7 +5346,10 @@ bool VulkanPresenter::ProcessZeroFGGeneration(
   };
   const uint32_t timestamp_query =
       selected * context.timestamp_query_count_per_context;
-  if (context.timestamp_query_pool != VK_NULL_HANDLE) {
+  // A picture made ahead cost what its pair's first one reports.
+  const bool timed =
+      context.timestamp_query_pool != VK_NULL_HANDLE && !made_ahead;
+  if (timed) {
     dfn.vkCmdResetQueryPool(command.command_buffer,
                             context.timestamp_query_pool, timestamp_query,
                             context.timestamp_query_count_per_context);
@@ -5333,20 +5387,30 @@ bool VulkanPresenter::ProcessZeroFGGeneration(
     return fail(FailureStage::kQueueBusy);
   }
   result.queue_wait_ns = GetZeroFGMonotonicTimeNs() - queue_request_ns;
-  const zerofg::Status interpolate_status = context.adapter->Interpolate(
-      command.command_buffer, selected,
-      wrap_real(request.previous_image, request.previous_view,
-                request.previous_layout, request.previous_source_id),
-      wrap_real(request.current_image, request.current_view,
-                request.current_layout, request.current_source_id),
-      request.phase,  // MFG: 0.5 at x2; k / N for a pair's k-th frame
-      wrap_internal(*context.outputs[selected]));
+  zerofg::Status interpolate_status = zerofg::Status::kSuccess;
+  if (!made_ahead) {
+    std::array<float, together.size()> phases = {};
+    std::array<zerofg::Image, together.size()> pictures = {};
+    for (uint32_t k = 0; k < together_count; ++k) {
+      // MFG: 0.5 at x2; k / N for a pair's k-th frame.
+      phases[k] = k ? float(request.frame_index + k) / float(request.frame_count)
+                    : request.phase;
+      pictures[k] = wrap_internal(*context.outputs[together[k]]);
+    }
+    interpolate_status = context.adapter->Interpolate(
+        command.command_buffer, selected,
+        wrap_real(request.previous_image, request.previous_view,
+                  request.previous_layout, request.previous_source_id),
+        wrap_real(request.current_image, request.current_view,
+                  request.current_layout, request.current_source_id),
+        phases.data(), pictures.data(), together_count);
+  }
   if (interpolate_status != zerofg::Status::kSuccess) {
     dfn.vkResetCommandPool(device, command.command_pool, 0);
     release_before_submit();
     return fail_status(FailureStage::kRecord, interpolate_status);
   }
-  if (context.timestamp_query_pool != VK_NULL_HANDLE) {
+  if (timed) {
     dfn.vkCmdWriteTimestamp(command.command_buffer,
                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                             context.timestamp_query_pool,
@@ -5436,6 +5500,14 @@ bool VulkanPresenter::ProcessZeroFGGeneration(
     return fail_vk(FailureStage::kQueueSubmit, vk_result);
   }
   result.submission_accepted = true;
+  context.ahead[selected].valid = false;
+  for (uint32_t k = 1; k < together_count; ++k) {
+    context.output_busy[together[k]] = true;
+    context.output_initialized[together[k]] = true;
+    context.ahead[together[k]] = {true, request.previous_source_id,
+                                  request.current_source_id,
+                                  request.frame_index + k, request.frame_count};
+  }
   command.signal_value = signal_value;
   command.submit_time_ns = GetZeroFGMonotonicTimeNs();
   command.submitted = true;
@@ -5469,8 +5541,7 @@ bool VulkanPresenter::ProcessZeroFGGeneration(
   result.completion_owner_stats = context.owner_stats;
   result.submit_time_ns = command.submit_time_ns;
   command.submit_call_ns = result.submit_host_ns;
-  command.profiling_sample_pending =
-      context.timestamp_query_pool != VK_NULL_HANDLE;
+  command.profiling_sample_pending = timed;
   result.setup_ns = setup_ns;
   result.total_ns = GetZeroFGMonotonicTimeNs() - request_begin_ns;
   return true;
